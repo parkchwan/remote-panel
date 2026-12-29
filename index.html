@@ -125,9 +125,13 @@ async function send(cmd){
   if(!cfg){ showSetup(); return; }
   const body = (cfg.p ? cfg.p+' ' : '') + cmd;
   setStatus('전송됨: '+cmd+'\nPC 확인 대기 중… (최대 1분)');
-  // ntfy publish(POST)는 CORS 응답이 없어 no-cors 로 보내야 전달됨(응답은 못 읽음)
-  try{ await fetch(NTFY + encodeURIComponent(cfg.c), { method:'POST', body: body, mode:'no-cors' }); }
-  catch(e){ setStatus('전송 실패: '+e.message); }
+  // POST 가 막히는 환경이 있어, GET 방식(ntfy /publish?message=)으로 보냄. 이미지 로드로 전송(응답은 JSON이라 onerror 뜨지만 전송은 됨)
+  const url = NTFY + encodeURIComponent(cfg.c) + '/publish?message=' + encodeURIComponent(body) + '&_=' + Date.now();
+  try{
+    const img = new Image();
+    img.onerror = function(){}; img.onload = function(){};
+    img.src = url;
+  }catch(e){ try{ fetch(url, { mode:'no-cors', cache:'no-store' }); }catch(_){} }
 }
 
 function runNow(t){
