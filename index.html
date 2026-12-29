@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>출퇴근 원격 제어</title>
+<style>
+  :root{ --in:#0072c6; --out:#e17314; --bg:#f3f4f6; --card:#fff; --line:#e3e6ea; --mut:#6b7280; --red:#c81e1e; --grn:#1e8c3c; }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body{ margin:0; font-family:-apple-system,"Malgun Gothic",system-ui,sans-serif; background:var(--bg); color:#15181d; padding:14px 14px 40px; }
+  h1{ font-size:19px; margin:4px 0 12px; }
+  .card{ background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:12px; }
+  .card h2{ font-size:14px; margin:0 0 10px; color:var(--mut); font-weight:600; }
+  label{ font-size:13px; color:var(--mut); }
+  input[type=text],input[type=date],input[type=time]{ font-size:16px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; color:#15181d; }
+  input[type=time]{ width:112px; }
+  button{ font-size:15px; font-weight:600; padding:9px 12px; border:0; border-radius:9px; background:#e8eaed; color:#15181d; cursor:pointer; }
+  button:active{ opacity:.7; }
+  .b-in{ background:var(--in); color:#fff; } .b-out{ background:var(--out); color:#fff; }
+  .b-red{ background:#fdeaea; color:var(--red); } .b-ghost{ background:#eef1f4; color:#374151; }
+  .b-sm{ font-size:13px; padding:7px 10px; }
+  .row{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .sp{ justify-content:space-between; }
+  .slot{ display:flex; align-items:center; gap:8px; margin-top:8px; }
+  .tag{ display:inline-block; min-width:34px; font-weight:700; }
+  .tag.in{ color:var(--in); } .tag.out{ color:var(--out); }
+  .date-h{ font-weight:700; font-size:15px; margin-bottom:2px; }
+  .muted{ color:var(--mut); font-size:13px; }
+  .status{ font-size:13px; padding:8px 10px; border-radius:8px; background:#eef1f4; color:#374151; margin-bottom:12px; white-space:pre-wrap; }
+  .hide{ display:none; }
+  .foot{ text-align:center; margin-top:8px; }
+  .link{ color:var(--in); font-size:13px; background:none; padding:4px; }
+  .grp{ border:1px solid var(--line); border-radius:10px; padding:8px 10px; margin-top:8px; }
+</style>
+</head>
+<body>
+<h1>출퇴근 원격 제어</h1>
+<div id="status" class="status">준비 중…</div>
+
+<!-- 연결 설정 -->
+<div id="setup" class="card hide">
+  <h2>연결</h2>
+  <p class="muted" style="margin-top:0">PC 설정창의 <b>[코드 복사]</b>로 받은 연결 코드를 붙여넣으세요.</p>
+  <input id="conn" type="text" placeholder="연결 코드 붙여넣기" style="width:100%">
+  <div class="row" style="margin-top:10px">
+    <button class="b-in" onclick="saveConn()">연결</button>
+    <button class="b-ghost b-sm" onclick="hideSetup()">취소</button>
+  </div>
+</div>
+
+<div id="main" class="hide">
+  <!-- 지금 실행 -->
+  <div class="card">
+    <h2>지금 실행</h2>
+    <div class="row">
+      <button class="b-in" style="flex:1" onclick="runNow('in')">지금 IN</button>
+      <button class="b-out" style="flex:1" onclick="runNow('out')">지금 OUT</button>
+    </div>
+  </div>
+
+  <!-- 새 예약 -->
+  <div class="card">
+    <h2>새 예약 / 시간 지정</h2>
+    <div class="row"><label style="width:40px">날짜</label><input id="nDate" type="date" style="flex:1"></div>
+    <div class="slot"><span class="tag in">IN</span><input id="nIn" type="time" value="08:50"><button class="b-ghost b-sm" onclick="setOne('in')">IN 예약</button></div>
+    <div class="slot"><span class="tag out">OUT</span><input id="nOut" type="time" value="18:00"><button class="b-ghost b-sm" onclick="setOne('out')">OUT 예약</button></div>
+    <div class="row" style="margin-top:10px"><button class="b-in" style="flex:1" onclick="setBoth()">IN · OUT 둘 다 예약</button></div>
+  </div>
+
+  <!-- 예약 목록 -->
+  <div class="card">
+    <div class="row sp"><h2 style="margin:0">예약 목록</h2>
+      <button class="b-ghost b-sm" onclick="refresh()">새로고침</button></div>
+    <div id="list"><p class="muted">불러오는 중…</p></div>
+    <div class="row" style="margin-top:12px"><button class="b-red" style="flex:1" onclick="stopAll()">전체 멈춤 (오늘 이후 모두 끄기)</button></div>
+  </div>
+
+  <div class="foot">
+    <button class="link" onclick="showSetup()">연결 코드 변경</button> ·
+    <button class="link" onclick="disconnect()">연결 해제</button>
+  </div>
+</div>
+
+<script>
+const NTFY = 'https://ntfy.sh/';
+let cfg = null;        // {c:cmdTopic, d:dataTopic, p:pin}
+let since = 0;         // data topic poll cursor (unix sec)
+let seen = {};         // processed data message ids
+let lastSched = null;  // last schedule object
+
+function $(id){ return document.getElementById(id); }
+function nowSec(){ return Math.floor(Date.now()/1000); }
+function setStatus(t){ $('status').textContent = t; }
+
+function loadCfg(){
+  try{ const r = localStorage.getItem('aa_conn'); if(r) cfg = JSON.parse(r); }catch(e){}
+  try{ const s = localStorage.getItem('aa_since'); if(s) since = parseInt(s,10)||0; }catch(e){}
+}
+function showSetup(){ $('setup').classList.remove('hide'); $('main').classList.add('hide'); $('conn').value=''; }
+function hideSetup(){ if(cfg){ $('setup').classList.add('hide'); $('main').classList.remove('hide'); } }
+function saveConn(){
+  const v = $('conn').value.trim();
+  if(!v){ alert('연결 코드를 붙여넣으세요.'); return; }
+  let o=null;
+  try{ o = JSON.parse(decodeURIComponent(escape(atob(v)))); }catch(e){ try{ o=JSON.parse(atob(v)); }catch(e2){} }
+  if(!o || !o.c || !o.d){ alert('연결 코드를 알아볼 수 없습니다. 다시 복사해 주세요.'); return; }
+  cfg = { c:o.c, d:o.d, p:o.p||'' };
+  localStorage.setItem('aa_conn', JSON.stringify(cfg));
+  since = nowSec()-600; seen={}; localStorage.setItem('aa_since', since);
+  $('setup').classList.add('hide'); $('main').classList.remove('hide');
+  setStatus('연결됨. PC 상태를 불러오는 중…');
+  refresh();
+}
+function disconnect(){
+  if(!confirm('이 폰에서 연결을 해제할까요?')) return;
+  localStorage.removeItem('aa_conn'); localStorage.removeItem('aa_since');
+  cfg=null; showSetup();
+}
+
+// 명령 전송 (명령 채널로 POST). PIN 이 있으면 맨 앞에 붙임
+async function send(cmd){
+  if(!cfg){ showSetup(); return; }
+  const body = (cfg.p ? cfg.p+' ' : '') + cmd;
+  setStatus('전송됨: '+cmd+'\nPC가 확인할 때까지 기다리는 중… (최대 몇 분)');
+  try{
+    await fetch(NTFY + encodeURIComponent(cfg.c), { method:'POST', body: body });
+  }catch(e){ setStatus('전송 실패: '+e.message+'\n인터넷 연결을 확인하세요.'); }
+}
+
+function runNow(t){
+  const nm = t.toUpperCase();
+  if(!confirm('지금 바로 '+nm+' 처리합니다.\n진행할까요?')) return;
+  send(nm+' NOW');
+}
+function setOne(t){
+  const v = (t==='in'?$('nIn'):$('nOut')).value;
+  const d = $('nDate').value;
+  if(!v){ alert('시간을 선택하세요.'); return; }
+  send(t.toUpperCase()+' '+(d?d+' ':'')+v);
+}
+function setBoth(){
+  const d = $('nDate').value;
+  const vi = $('nIn').value, vo = $('nOut').value;
+  if(!vi && !vo){ alert('IN 또는 OUT 시간을 선택하세요.'); return; }
+  if(vi) send('IN '+(d?d+' ':'')+vi);
+  if(vo) setTimeout(()=>send('OUT '+(d?d+' ':'')+vo), 400);
+}
+function offDate(d, which){
+  send('OFF '+d+(which?' '+which.toUpperCase():''));
+}
+function applySlot(d, t){
+  const v = document.getElementById('t_'+t+'_'+d).value;
+  if(!v){ alert('시간을 선택하세요.'); return; }
+  send(t.toUpperCase()+' '+d+' '+v);
+}
+function stopAll(){
+  if(!confirm('오늘 이후 예약을 모두 끕니다.\n진행할까요?')) return;
+  send('STOP');
+}
+function refresh(){ send('LIST'); }
+
+// 예약 목록 그리기
+function renderSched(o){
+  lastSched = o;
+  const box = $('list');
+  let items = o.items || [];
+  if(!Array.isArray(items)) items = [items];   // PowerShell 이 1개짜리를 객체로 보낼 때 보정
+  const dates = {};
+  items.forEach(it=>{ if(it&&it.d) (dates[it.d]=dates[it.d]||{})[it.t]=it.hm; });
+  const keys = Object.keys(dates).sort();
+  let reg = o.reg ? '' : '⚠ PC에서 [등록](Windows 암호)이 안 돼 있어 자동 실행이 안 됩니다.\n';
+  let rem = o.remote ? '' : '⚠ PC에서 [원격 사용]이 꺼져 있습니다.\n';
+  const wd = ['일','월','화','수','목','금','토'];
+  if(keys.length===0){
+    box.innerHTML = '<p class="muted">예약된 날짜가 없습니다. 위에서 새로 예약하세요.</p>';
+  } else {
+    let html='';
+    keys.forEach(d=>{
+      const dt = new Date(d+'T00:00:00');
+      const head = (dt.getMonth()+1)+'/'+dt.getDate()+' ('+wd[dt.getDay()]+')';
+      const vin = dates[d].in || '', vout = dates[d].out || '';
+      html += '<div class="grp"><div class="row sp"><span class="date-h">'+head+'</span>'
+        + '<button class="b-red b-sm" onclick="offDate(\''+d+'\')">날짜 끄기</button></div>'
+        + slotRow(d,'in',vin) + slotRow(d,'out',vout) + '</div>';
+    });
+    box.innerHTML = html;
+  }
+  const rnd = o.rnd ? ('랜덤 +'+Math.floor(o.rnd/60)+'분 '+(o.rnd%60)+'초') : '정각';
+  setStatus((reg+rem).trim() ? (reg+rem).trim() : ('연결됨 · 실행 범위 '+rnd+'\n업데이트: '+(o.gen||'')));
+}
+function slotRow(d,t,v){
+  const tag = '<span class="tag '+t+'">'+t.toUpperCase()+'</span>';
+  const inp = '<input type="time" id="t_'+t+'_'+d+'" value="'+(v||(t==='in'?'08:50':'18:00'))+'">';
+  const apply = '<button class="b-ghost b-sm" onclick="applySlot(\''+d+'\',\''+t+'\')">'+(v?'변경':'켜기')+'</button>';
+  const off = v ? '<button class="b-red b-sm" onclick="offDate(\''+d+'\',\''+t+'\')">끄기</button>' : '<span class="muted">꺼짐</span>';
+  return '<div class="slot">'+tag+inp+apply+off+'</div>';
+}
+
+// 데이터 채널 수신 (PC 응답)
+async function poll(){
+  if(!cfg){ return; }
+  try{
+    const r = await fetch(NTFY + encodeURIComponent(cfg.d) + '/json?poll=1&since=' + since, { cache:'no-store' });
+    const txt = await r.text();
+    let maxT = since;
+    txt.split('\n').forEach(line=>{
+      line = line.trim(); if(!line) return;
+      let o=null; try{ o=JSON.parse(line); }catch(e){ return; }
+      if(o.event!=='message') return;
+      if(o.time>maxT) maxT=o.time;
+      if(seen[o.id]) return; seen[o.id]=1;
+      const m = (o.message||'');
+      if(m.indexOf('SCHED ')===0){
+        try{ renderSched(JSON.parse(m.slice(6))); }catch(e){}
+      } else if(m.indexOf('MSG ')===0){
+        setStatus(m.slice(4));
+      }
+    });
+    if(maxT>since){ since=maxT; localStorage.setItem('aa_since', since); }
+  }catch(e){ /* 네트워크 일시 오류 무시 */ }
+}
+
+function init(){
+  loadCfg();
+  const t = new Date(); t.setDate(t.getDate());
+  $('nDate').value = t.getFullYear()+'-'+String(t.getMonth()+1).padStart(2,'0')+'-'+String(t.getDate()).padStart(2,'0');
+  if(!cfg){ showSetup(); setStatus('연결 코드를 입력하세요.'); }
+  else { hideSetup(); setStatus('연결됨. 새로고침을 누르면 PC 상태를 불러옵니다.'); refresh(); }
+  setInterval(poll, 3000);
+}
+init();
+</script>
+</body>
+</html>
