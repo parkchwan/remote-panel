@@ -125,8 +125,9 @@ async function send(cmd){
   const body = (cfg.p ? cfg.p+' ' : '') + cmd;
   setStatus('전송됨: '+cmd+'\nPC가 확인할 때까지 기다리는 중… (최대 몇 분)');
   try{
-    await fetch(NTFY + encodeURIComponent(cfg.c), { method:'POST', body: body });
-  }catch(e){ setStatus('전송 실패: '+e.message+'\n인터넷 연결을 확인하세요.'); }
+    // no-cors: ntfy 가 전송 응답에 CORS 헤더를 안 줘도 메시지는 전달됨 (응답은 못 읽음)
+    await fetch(NTFY + encodeURIComponent(cfg.c), { method:'POST', body: body, mode:'no-cors' });
+  }catch(e){ setStatus('전송 실패: '+e.message+'\n(폰 브라우저에서 https://ntfy.sh 가 열리는지 확인하세요. VPN·사설 DNS면 끄세요.)'); }
 }
 
 function runNow(t){
@@ -219,8 +220,15 @@ async function poll(){
       }
     });
     if(maxT>since){ since=maxT; localStorage.setItem('aa_since', since); }
-  }catch(e){ /* 네트워크 일시 오류 무시 */ }
+    pollFail = 0;
+  }catch(e){
+    pollFail++;
+    if(pollFail>=3 && $('list').innerText.indexOf('불러오는 중')>=0){
+      $('list').innerHTML = '<p class="muted">PC 응답을 받지 못했습니다.<br>폰에서 https://ntfy.sh 가 열리는지 확인하세요. (VPN·사설 DNS 사용 중이면 끄기)</p>';
+    }
+  }
 }
+let pollFail = 0;
 
 function init(){
   loadCfg();
