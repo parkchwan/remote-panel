@@ -15,7 +15,7 @@
   .card h2{ font-size:14px; margin:0 0 10px; color:var(--mut); font-weight:600; }
   label{ font-size:13px; color:var(--mut); }
   input[type=text],input[type=date],input[type=time]{ font-size:16px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; color:#15181d; }
-  input[type=time]{ width:112px; }
+  input[type=time]{ width:auto; min-width:9em; flex-shrink:0; }   /* 폭을 112px로 묶으면 '오전 07:11'의 분이 잘려요 */
   button{ font-size:15px; font-weight:600; padding:9px 12px; border:0; border-radius:9px; background:#e8eaed; color:#15181d; cursor:pointer; }
   button:active{ opacity:.7; }
   .b-in{ background:var(--in); color:#fff; } .b-out{ background:var(--out); color:#fff; }
@@ -23,11 +23,14 @@
   .b-sm{ font-size:13px; padding:7px 10px; }
   .row{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .sp{ justify-content:space-between; }
-  .slot{ display:flex; align-items:center; gap:8px; margin-top:8px; }
+  .slot{ display:flex; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap; }
   .tag{ display:inline-block; min-width:34px; font-weight:700; }
   .tag.in{ color:var(--in); } .tag.out{ color:var(--out); }
   .date-h{ font-weight:700; font-size:15px; margin-bottom:2px; }
   .muted{ color:var(--mut); font-size:13px; }
+  #top{ position:sticky; top:0; z-index:5; background:var(--bg); padding-top:6px; margin-top:-6px; }   /* 아래로 내려 봐도 결과가 보이게 */
+  .log{ font-size:13px; margin:-6px 0 12px; padding:6px 10px; border-radius:8px; background:#fff; border:1px solid var(--line); }
+  .lg{ padding:2px 0; } .lg.wait{ color:#92600a; } .lg.ok{ color:var(--grn); font-weight:600; } .lg.bad{ color:var(--red); font-weight:600; }
   .status{ font-size:13px; padding:8px 10px; border-radius:8px; background:#eef1f4; color:#374151; margin-bottom:12px; white-space:pre-wrap; }
   .hide{ display:none; }
   .foot{ text-align:center; margin-top:8px; }
@@ -37,7 +40,10 @@
 </head>
 <body>
 <h1>출퇴근 원격 제어</h1>
+<div id="top">
 <div id="status" class="status">준비 중…</div>
+<div id="log" class="log hide"></div>
+</div>
 
 <!-- 연결 설정 -->
 <div id="setup" class="card hide">
@@ -110,21 +116,30 @@ function saveConn(){
   cfg = { c:o.c, d:o.d, p:o.p||'' };
   localStorage.setItem('aa_conn', JSON.stringify(cfg));
   since = nowSec()-600; seen={}; localStorage.setItem('aa_since', since);
+  log = []; saveLog(); renderLog();
   $('setup').classList.add('hide'); $('main').classList.remove('hide');
   setStatus('연결됨. PC 상태를 불러오는 중…');
   refresh();
 }
 function disconnect(){
   if(!confirm('이 폰에서 연결을 해제할까요?')) return;
-  localStorage.removeItem('aa_conn'); localStorage.removeItem('aa_since');
+  localStorage.removeItem('aa_conn'); localStorage.removeItem('aa_since'); localStorage.removeItem('aa_log');
+  log = []; renderLog();
   cfg=null; showSetup();
 }
 
 // 명령 전송 (명령 채널로 POST). PIN 이 있으면 맨 앞에 붙임
 async function send(cmd){
   if(!cfg){ showSetup(); return; }
-  const body = (cfg.p ? cfg.p+' ' : '') + cmd;
   setStatus('전송됨: '+cmd+'\nPC 확인 대기 중… (최대 1분)');
+  addLog(cmd);
+  rawSend(cmd);
+  if(cmd!=='LIST') askListSoon();   // 바꾼 뒤의 목록을 PC에게 다시 받아, 정말 반영됐는지 확인해요
+}
+let listTimer = null;
+function askListSoon(){ clearTimeout(listTimer); listTimer = setTimeout(function(){ if(cfg) rawSend('LIST'); }, 1500); }
+function rawSend(cmd){
+  const body = (cfg.p ? cfg.p+' ' : '') + cmd;
   // POST 가 막히는 환경이 있어, GET 방식(ntfy /publish?message=)으로 보냄. 이미지 로드로 전송(응답은 JSON이라 onerror 뜨지만 전송은 됨)
   const url = NTFY + encodeURIComponent(cfg.c) + '/publish?message=' + encodeURIComponent(body) + '&_=' + Date.now();
   try{
@@ -133,6 +148,84 @@ async function send(cmd){
     img.src = url;
   }catch(e){ try{ fetch(url, { mode:'no-cors', cache:'no-store' }); }catch(_){} }
 }
+
+// ===== 보낸 명령과 그 결과 =====
+// PC가 돌려주는 예약 목록(SCHED)에 실제로 반영됐는지 보고 '완료'를 정해요. 그래서 PC 프로그램은 고치지 않아도 돼요.
+let log = [];   // [{kind,label,d,t,hm, at(보낸 때 ms), after(그때까지 본 마지막 답의 시각, 초), state:'wait'|'ok'|'bad', got, doneAt, pc}]
+function saveLog(){ try{ localStorage.setItem('aa_log', JSON.stringify(log.slice(-6))); }catch(e){} }
+function loadLog(){ try{ const r = localStorage.getItem('aa_log'); log = r ? (JSON.parse(r)||[]) : []; }catch(e){ log = []; } }
+function md(d){ const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d||''); return m ? (+m[2])+'/'+(+m[3]) : (d||''); }
+function hm4(v){ const m = /^(\d{1,2}):(\d{2})/.exec(String(v||'')); return m ? ('0'+m[1]).slice(-2)+':'+m[2] : String(v||''); }
+function hms(ms){ const d = new Date(ms); return [d.getHours(),d.getMinutes(),d.getSeconds()].map(function(n){ return ('0'+n).slice(-2); }).join(':'); }
+function parseCmd(cmd){
+  const p = String(cmd).split(' '), k = p[0];
+  if(k==='LIST') return { kind:'list', label:'PC 상태 확인' };
+  if(k==='STOP') return { kind:'stop', label:'전체 멈춤' };
+  if(k==='OFF')  return { kind:'off', d:p[1]||'', t:(p[2]||'').toLowerCase(), label: md(p[1])+(p[2]?' '+p[2]:'')+' 끄기' };
+  if(k==='IN' || k==='OUT'){
+    if(p[1]==='NOW') return { kind:'now', label:'지금 '+k };
+    const d = p.length>2 ? p[1] : '', v = p[p.length-1];
+    return { kind:'set', t:k.toLowerCase(), d:d, hm:v, label:(d?md(d)+' ':'')+k+' '+v+' 예약' };
+  }
+  return { kind:'other', label:String(cmd) };
+}
+function addLog(cmd){
+  const e = parseCmd(cmd);
+  e.at = Date.now(); e.after = since; e.state = 'wait';
+  if(e.kind==='list') log = log.filter(function(x){ return x.kind!=='list'; });   // 상태 확인은 한 줄만 남겨요
+  log.push(e); log = log.slice(-6);
+  saveLog(); renderLog();
+}
+// 그 명령이 PC의 예약 목록에 반영됐는지
+function checkCmd(e, o){
+  let it = o.items || []; if(!Array.isArray(it)) it = [it];
+  it = it.filter(function(x){ return x && x.d; });
+  if(e.kind==='stop') return it.length===0;
+  if(e.kind==='off')  return !it.some(function(x){ return x.d===e.d && (!e.t || x.t===e.t); });
+  if(e.kind==='set')  return it.some(function(x){ return x.t===e.t && (!e.d || x.d===e.d) && hm4(x.hm)===hm4(e.hm); });
+  return true;   // 상태 확인, 지금 실행: PC가 답했으면 된 것
+}
+// PC가 보낸 새 답 하나(o)를 기다리는 명령들에 맞춰 봐요
+function onPcMessage(o, m){
+  let sched = null;
+  if(m.indexOf('SCHED ')===0){ try{ sched = JSON.parse(m.slice(6)); }catch(e){} }
+  const text = m.indexOf('MSG ')===0 ? m.slice(4) : '';
+  let changed = false;
+  log.forEach(function(e){
+    if(!(o.time > e.after)) return;
+    if(e.state==='wait'){
+      e.got = 1; changed = true;
+      if(text && !e.pc) e.pc = text;
+      if(sched ? checkCmd(e, sched) : (e.kind==='now' || e.kind==='other')){ e.state = 'ok'; e.doneAt = o.time; }
+    } else if(text && !e.pc && e.doneAt && o.time-e.doneAt <= 15){ e.pc = text; changed = true; }
+  });
+  if(changed){ saveLog(); renderLog(); }
+}
+function checkTimeouts(){
+  const now = Date.now(); let changed = false, silent = false;
+  log.forEach(function(e){
+    if(e.state==='wait' && now-e.at > WAIT_WARN_MS){ e.state = 'bad'; changed = true; if(!e.got) silent = true; }
+  });
+  if(changed){ saveLog(); renderLog(); }
+  if(silent) setStatus('명령을 보냈지만 PC가 3분 넘게 답이 없어요.\nPC가 켜져 있는지(절전이면 안 돼요), PC 설정 창의 [원격 사용]이 켜져 있는지 확인하세요.');
+}
+function renderLog(){
+  const box = $('log'); if(!box) return;
+  const rows = log.slice(-3);
+  box.innerHTML = '';
+  rows.forEach(function(e){
+    let tail;
+    if(e.state==='ok') tail = (e.kind==='now' ? 'PC가 받았어요 · 결과는 ntfy 알림으로 와요' : e.kind==='list' ? 'PC가 답했어요' : '완료') + ' (' + hms(e.doneAt*1000) + ')';
+    else if(e.state==='bad') tail = e.got ? 'PC의 예약 목록에 반영되지 않았어요' : 'PC가 답이 없어요';
+    else tail = '보냄 ' + hms(e.at) + ' · PC 확인 중…';
+    const div = document.createElement('div');
+    div.className = 'lg ' + e.state;
+    div.textContent = (e.state==='ok' ? '✅ ' : e.state==='bad' ? '⚠ ' : '⏳ ') + e.label + ' — ' + tail + (e.pc ? ' · PC: ' + e.pc : '');
+    box.appendChild(div);
+  });
+  box.classList.toggle('hide', rows.length===0);
+}
+
 
 function runNow(t){
   const nm = t.toUpperCase();
@@ -203,47 +296,86 @@ function slotRow(d,t,v){
   return '<div class="slot">'+tag+inp+apply+off+'</div>';
 }
 
-// 데이터 채널 수신 (PC 응답)
+// 데이터 채널 수신 (PC 응답). 읽기에 성공하면 true
+// ntfy 무료 채널은 한 사람당 5초에 1번꼴까지만 받아 줘요. 그보다 자주 읽으면 429, 심하면 403으로 막혀요.
+const POLL_MS = 10000;       // 평소: 10초마다
+const POLL_SLOW_MS = 60000;  // 막혔거나 연결이 안 될 때: 1분마다
+let pollFail = 0;            // 연속으로 못 읽은 횟수
+let pollBlocked = false;     // ntfy가 오류 코드를 돌려준 상태
+let pollBusy = false;
+let pollTimer = null;
+let WAIT_WARN_MS = 180000;   // 명령을 보낸 뒤 이만큼 지나도 PC가 확인해 주지 않으면 알려 줘요
+
 async function poll(){
-  if(!cfg){ return; }
+  if(!cfg){ return true; }
+  let r = null, txt = '';
+  const ac = new AbortController();
+  const to = setTimeout(function(){ ac.abort(); }, 20000);
   try{
-    const r = await fetch(NTFY + encodeURIComponent(cfg.d) + '/json?poll=1&since=' + since, { cache:'no-store' });
-    const txt = await r.text();
-    let maxT = since;
-    txt.split('\n').forEach(line=>{
-      line = line.trim(); if(!line) return;
-      let o=null; try{ o=JSON.parse(line); }catch(e){ return; }
-      if(o.event!=='message') return;
-      if(o.time>maxT) maxT=o.time;
-      if(seen[o.id]) return; seen[o.id]=1;
-      const m = (o.message||'');
-      if(m.indexOf('SCHED ')===0){
-        try{ renderSched(JSON.parse(m.slice(6))); }catch(e){}
-      } else if(m.indexOf('MSG ')===0){
-        setStatus(m.slice(4));
-      }
-    });
-    if(maxT>since){ since=maxT; localStorage.setItem('aa_since', since); }
-    pollFail = 0;
+    r = await fetch(NTFY + encodeURIComponent(cfg.d) + '/json?poll=1&since=' + since, { cache:'no-store', signal:ac.signal });
+    txt = await r.text();
   }catch(e){
     pollFail++;
+    if(pollFail>=2){
+      setStatus('ntfy에 연결하지 못했어요. PC의 답이 화면에 안 보이고, 보낸 명령도 안 갈 수 있어요.\n인터넷과 VPN·사설 DNS를 확인하세요. ntfy가 이 폰을 잠깐 막았을 때도 이렇게 돼요.');
+    }
     if(pollFail>=3 && $('list').innerText.indexOf('불러오는 중')>=0){
       $('list').innerHTML = '<p class="muted">PC 응답을 받지 못했습니다.<br>폰에서 https://ntfy.sh 가 열리는지 확인하세요. (VPN·사설 DNS 사용 중이면 끄기)</p>';
     }
+    return false;
+  }finally{ clearTimeout(to); }
+  if(!r.ok){
+    pollFail++; pollBlocked = true;
+    if(r.status===429){
+      setStatus('ntfy가 너무 자주 읽는다며 잠깐 막았어요 (429).\n몇 분 뒤 저절로 풀려요. 그동안 PC의 답이 화면에 안 보이고, 보낸 명령도 안 갈 수 있어요.');
+    } else if(r.status===403){
+      setStatus('ntfy가 이 폰의 인터넷 주소를 잠깐 막았어요 (403).\n풀릴 때까지 PC의 답이 화면에 안 보이고, 보낸 명령도 안 갈 수 있어요. 와이파이와 데이터를 바꾸면 바로 될 수 있어요.');
+    } else {
+      setStatus('ntfy가 오류를 돌려줬어요 (코드 '+r.status+'). 잠시 뒤 다시 읽어요.');
+    }
+    return false;
   }
+  if(pollBlocked || pollFail>=2){ setStatus('다시 연결됐어요. [새로고침]을 누르면 PC 상태를 불러와요.'); }
+  pollFail = 0; pollBlocked = false;
+  let maxT = since;
+  txt.split('\n').forEach(line=>{
+    line = line.trim(); if(!line) return;
+    let o=null; try{ o=JSON.parse(line); }catch(e){ return; }
+    if(o.event!=='message') return;
+    if(o.time>maxT) maxT=o.time;
+    if(seen[o.id]) return; seen[o.id]=1;
+    const m = (o.message||'');
+    onPcMessage(o, m);
+    if(m.indexOf('SCHED ')===0){
+      try{ renderSched(JSON.parse(m.slice(6))); }catch(e){}
+    } else if(m.indexOf('MSG ')===0){
+      setStatus(m.slice(4));
+    }
+  });
+  if(maxT>since){ since=maxT; localStorage.setItem('aa_since', since); }
+  return true;
 }
-let pollFail = 0;
+function schedulePoll(ms){ clearTimeout(pollTimer); pollTimer = setTimeout(pollLoop, ms); }
+async function pollLoop(){
+  if(document.hidden || pollBusy) return;   // 화면을 안 보고 있으면 쉬어요. 다시 보면 아래 visibilitychange 가 깨워요
+  pollBusy = true;
+  let ok = false;
+  try{ ok = await poll(); }catch(e){} finally{ pollBusy = false; }
+  if(ok) checkTimeouts();
+  schedulePoll(ok ? POLL_MS : ((pollBlocked || pollFail>=2) ? POLL_SLOW_MS : POLL_MS));
+}
+document.addEventListener('visibilitychange', function(){ if(!document.hidden) schedulePoll(0); });
 
 function showConnInfo(){
   try{ $('conninfo').textContent = '명령채널: '+cfg.c+'  ·  PIN: '+(cfg.p||'(없음)'); }catch(e){}
 }
 function init(){
-  loadCfg();
+  loadCfg(); loadLog(); renderLog();
   const t = new Date(); t.setDate(t.getDate());
   $('nDate').value = t.getFullYear()+'-'+String(t.getMonth()+1).padStart(2,'0')+'-'+String(t.getDate()).padStart(2,'0');
   if(!cfg){ showSetup(); setStatus('연결 코드를 입력하세요.'); }
   else { hideSetup(); setStatus('연결됨. 새로고침을 누르면 PC 상태를 불러옵니다.'); showConnInfo(); refresh(); }
-  setInterval(poll, 3000);
+  schedulePoll(0);
 }
 init();
 </script>
