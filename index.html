@@ -124,12 +124,10 @@ function disconnect(){
 async function send(cmd){
   if(!cfg){ showSetup(); return; }
   const body = (cfg.p ? cfg.p+' ' : '') + cmd;
-  setStatus('전송 중: '+cmd+' …');
-  try{
-    const r = await fetch(NTFY + encodeURIComponent(cfg.c), { method:'POST', body: body });
-    if(r.ok){ setStatus('전송됨: '+cmd+'\nPC 확인 대기 중… (최대 1분)'); }
-    else { setStatus('전송 실패 (HTTP '+r.status+'): '+cmd); }
-  }catch(e){ setStatus('전송 실패: '+e.message+'\n(폰에서 https://ntfy.sh 가 열리는지 확인)'); }
+  setStatus('전송됨: '+cmd+'\nPC 확인 대기 중… (최대 1분)');
+  // ntfy publish(POST)는 CORS 응답이 없어 no-cors 로 보내야 전달됨(응답은 못 읽음)
+  try{ await fetch(NTFY + encodeURIComponent(cfg.c), { method:'POST', body: body, mode:'no-cors' }); }
+  catch(e){ setStatus('전송 실패: '+e.message); }
 }
 
 function runNow(t){
