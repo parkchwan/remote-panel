@@ -80,6 +80,7 @@
   <div class="foot">
     <button class="link" onclick="showSetup()">연결 코드 변경</button> ·
     <button class="link" onclick="disconnect()">연결 해제</button>
+    <div id="conninfo" class="muted" style="margin-top:8px;font-size:12px;word-break:break-all"></div>
   </div>
 </div>
 
@@ -231,12 +232,15 @@ async function poll(){
 }
 let pollFail = 0;
 
+function showConnInfo(){
+  try{ $('conninfo').textContent = '명령채널: '+cfg.c+'  ·  PIN: '+(cfg.p||'(없음)'); }catch(e){}
+}
 function init(){
   loadCfg();
   const t = new Date(); t.setDate(t.getDate());
   $('nDate').value = t.getFullYear()+'-'+String(t.getMonth()+1).padStart(2,'0')+'-'+String(t.getDate()).padStart(2,'0');
   if(!cfg){ showSetup(); setStatus('연결 코드를 입력하세요.'); }
-  else { hideSetup(); setStatus('연결됨. 새로고침을 누르면 PC 상태를 불러옵니다.'); refresh(); }
+  else { hideSetup(); setStatus('연결됨. 새로고침을 누르면 PC 상태를 불러옵니다.'); showConnInfo(); refresh(); }
   setInterval(poll, 3000);
 }
 init();
