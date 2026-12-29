@@ -92,6 +92,8 @@
 
 <script>
 const NTFY = 'https://ntfy.sh/';
+// ntfy 는 다른 웹사이트(이 조작판)에서 보내는 명령을 403 으로 막아요(읽기는 받아 줘요). 그래서 명령은 우리 서버를 거쳐 보내요.
+const RELAY = 'https://asia-northeast3-alarm-family.cloudfunctions.net/inoutrelay';
 let cfg = null;        // {c:cmdTopic, d:dataTopic, p:pin}
 let since = 0;         // data topic poll cursor (unix sec)
 let seen = {};         // processed data message ids
@@ -128,25 +130,42 @@ function disconnect(){
   cfg=null; showSetup();
 }
 
-// 명령 전송 (명령 채널로 POST). PIN 이 있으면 맨 앞에 붙임
+// 명령 전송: 우리 서버(RELAY)가 받아서 ntfy 의 명령 채널로 대신 보내요. PIN 이 있으면 맨 앞에 붙여요
 async function send(cmd){
   if(!cfg){ showSetup(); return; }
+  setStatus('보내는 중: '+cmd);
+  const e = addLog(cmd);
+  const r = await rawSend(cmd);
+  if(!r.ok){ failSend(e, r.error); return; }
   setStatus('전송됨: '+cmd+'\nPC 확인 대기 중… (최대 1분)');
-  addLog(cmd);
-  rawSend(cmd);
   if(cmd!=='LIST') askListSoon();   // 바꾼 뒤의 목록을 PC에게 다시 받아, 정말 반영됐는지 확인해요
 }
 let listTimer = null;
 function askListSoon(){ clearTimeout(listTimer); listTimer = setTimeout(function(){ if(cfg) rawSend('LIST'); }, 1500); }
-function rawSend(cmd){
+// → {ok:true} 또는 {ok:false, error}
+async function rawSend(cmd){
   const body = (cfg.p ? cfg.p+' ' : '') + cmd;
-  // POST 가 막히는 환경이 있어, GET 방식(ntfy /publish?message=)으로 보냄. 이미지 로드로 전송(응답은 JSON이라 onerror 뜨지만 전송은 됨)
-  const url = NTFY + encodeURIComponent(cfg.c) + '/publish?message=' + encodeURIComponent(body) + '&_=' + Date.now();
+  const ac = new AbortController();
+  const to = setTimeout(function(){ ac.abort(); }, 25000);
   try{
-    const img = new Image();
-    img.onerror = function(){}; img.onload = function(){};
-    img.src = url;
-  }catch(e){ try{ fetch(url, { mode:'no-cors', cache:'no-store' }); }catch(_){} }
+    const r = await fetch(RELAY, { method:'POST', headers:{ 'Content-Type':'text/plain;charset=UTF-8' }, body: JSON.stringify({ t:cfg.c, m:body }), cache:'no-store', signal:ac.signal });
+    let o = null; try{ o = await r.json(); }catch(e){}
+    if(r.ok && o && o.ok) return { ok:true };
+    return { ok:false, error:(o && o.error) || ('http-'+r.status) };
+  }catch(e){ return { ok:false, error:'unreachable' }; }
+  finally{ clearTimeout(to); }
+}
+// 명령이 아예 나가지 못했을 때: 기다리지 않고 바로 알려요
+function failSend(e, err){
+  let why;
+  if(err==='unreachable') why = '중계 서버에 닿지 않았어요. 인터넷을 확인하고 다시 눌러 주세요.';
+  else if(err==='unknown-topic') why = '이 연결 코드는 중계 서버에 등록돼 있지 않아요. PC에서 [코드 새로]를 눌렀다면 등록을 다시 해야 해요.';
+  else if(err==='relay-busy' || err==='ntfy-429') why = '지금은 너무 많이 보내서 잠깐 막혔어요. 1분 뒤 다시 눌러 주세요.';
+  else if(String(err).indexOf('ntfy-')===0) why = 'ntfy가 명령을 받지 않았어요 ('+err+'). 잠시 뒤 다시 눌러 주세요.';
+  else why = '보내는 중에 오류가 났어요 ('+err+').';
+  e.state = 'bad'; e.nosend = 1;
+  saveLog(); renderLog();
+  setStatus('명령을 보내지 못했어요. PC에는 가지 않았어요.\n'+why);
 }
 
 // ===== 보낸 명령과 그 결과 =====
@@ -175,6 +194,7 @@ function addLog(cmd){
   if(e.kind==='list') log = log.filter(function(x){ return x.kind!=='list'; });   // 상태 확인은 한 줄만 남겨요
   log.push(e); log = log.slice(-6);
   saveLog(); renderLog();
+  return e;
 }
 // 그 명령이 PC의 예약 목록에 반영됐는지
 function checkCmd(e, o){
@@ -216,7 +236,7 @@ function renderLog(){
   rows.forEach(function(e){
     let tail;
     if(e.state==='ok') tail = (e.kind==='now' ? 'PC가 받았어요 · 결과는 ntfy 알림으로 와요' : e.kind==='list' ? 'PC가 답했어요' : '완료') + ' (' + hms(e.doneAt*1000) + ')';
-    else if(e.state==='bad') tail = e.got ? 'PC의 예약 목록에 반영되지 않았어요' : 'PC가 답이 없어요';
+    else if(e.state==='bad') tail = e.nosend ? '보내지 못했어요' : e.got ? 'PC의 예약 목록에 반영되지 않았어요' : 'PC가 답이 없어요';
     else tail = '보냄 ' + hms(e.at) + ' · PC 확인 중…';
     const div = document.createElement('div');
     div.className = 'lg ' + e.state;
