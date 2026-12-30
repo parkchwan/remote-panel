@@ -131,17 +131,49 @@ function disconnect(){
 }
 
 // 명령 전송: 우리 서버(RELAY)가 받아서 ntfy 의 명령 채널로 대신 보내요. PIN 이 있으면 맨 앞에 붙여요
-async function send(cmd){
+// ntfy 는 서버에서 보낸 것도 가끔 "붐빈다(429)"며 안 받아요(구글 서버의 주소를 여럿이 같이 써서 그래요).
+// 그때는 확실히 안 간 것이라 저절로 다시 보내요. 갔는지 모를 때(연결 끊김)는 두 번 보내도 되는 명령만 다시 보내요.
+const RETRY_WAITS = [4, 8, 12, 16, 20, 20, 20];   // 초. 모두 100초쯤
+let RETRY_UNIT_MS = 1000;
+let sendChain = Promise.resolve();                // 누른 순서대로 하나씩 보내요
+function send(cmd){
   if(!cfg){ showSetup(); return; }
-  setStatus('보내는 중: '+cmd);
   const e = addLog(cmd);
-  const r = await rawSend(cmd);
+  setStatus('보내는 중: '+cmd);
+  sendChain = sendChain.then(function(){ return deliver(cmd, e); }).catch(function(){});
+}
+async function deliver(cmd, e){
+  const r = await sendRetry(cmd, e.kind!=='now', function(n){
+    e.tries = n; renderLog();
+    setStatus('ntfy가 지금 붐벼서 명령을 받지 않았어요. 저절로 다시 보내고 있어요 ('+n+'번째)…\n이 화면을 켜 둔 채 잠시 기다려 주세요.');
+  });
+  if(r.error==='cancelled') return;
+  e.sending = 0; e.tries = 0;
   if(!r.ok){ failSend(e, r.error); return; }
+  e.at = Date.now();
+  saveLog(); renderLog();
   setStatus('전송됨: '+cmd+'\nPC 확인 대기 중… (최대 1분)');
   if(cmd!=='LIST') askListSoon();   // 바꾼 뒤의 목록을 PC에게 다시 받아, 정말 반영됐는지 확인해요
 }
+// safe: 두 번 가도 괜찮은 명령(예약, 끄기, 목록). "지금 실행"은 아니에요
+async function sendRetry(cmd, safe, onRetry){
+  let r, unsure = 0;
+  for(let i=0; ; i++){
+    if(!cfg) return { ok:false, error:'cancelled' };
+    r = await rawSend(cmd);
+    if(r.ok) return r;
+    const sure = r.error==='ntfy-429' || r.error==='relay-busy';
+    if(!sure && !(safe && r.error==='unreachable' && ++unsure<=2)) return r;
+    if(i >= RETRY_WAITS.length) return r;
+    if(onRetry) onRetry(i+2);
+    await new Promise(function(res){ setTimeout(res, RETRY_WAITS[i]*RETRY_UNIT_MS); });
+  }
+}
 let listTimer = null;
-function askListSoon(){ clearTimeout(listTimer); listTimer = setTimeout(function(){ if(cfg) rawSend('LIST'); }, 1500); }
+function askListSoon(){
+  clearTimeout(listTimer);
+  listTimer = setTimeout(function(){ sendChain = sendChain.then(function(){ return sendRetry('LIST', true, null); }).catch(function(){}); }, 1500);
+}
 // → {ok:true} 또는 {ok:false, error}
 async function rawSend(cmd){
   const body = (cfg.p ? cfg.p+' ' : '') + cmd;
@@ -155,24 +187,33 @@ async function rawSend(cmd){
   }catch(e){ return { ok:false, error:'unreachable' }; }
   finally{ clearTimeout(to); }
 }
-// 명령이 아예 나가지 못했을 때: 기다리지 않고 바로 알려요
+// 명령이 나가지 못했을 때: PC의 답을 기다리지 않고 바로 알려요
 function failSend(e, err){
-  let why;
-  if(err==='unreachable') why = '중계 서버에 닿지 않았어요. 인터넷을 확인하고 다시 눌러 주세요.';
+  let head = '명령을 보내지 못했어요. PC에는 가지 않았어요.', why;
+  if(err==='unreachable' && e.kind==='now'){
+    head = '보내는 중에 연결이 끊겼어요. PC에 갔는지 확실하지 않아요.';
+    why = '다시 누르기 전에 ntfy 알림이나 [새로고침]으로 PC가 실행했는지 먼저 확인하세요.';
+    e.unsure = 1;
+  }
+  else if(err==='unreachable'){ head = '명령을 보내지 못했어요.'; why = '중계 서버에 닿지 않았어요. 인터넷을 확인하고 다시 눌러 주세요.'; }
   else if(err==='unknown-topic') why = '이 연결 코드는 중계 서버에 등록돼 있지 않아요. PC에서 [코드 새로]를 눌렀다면 등록을 다시 해야 해요.';
-  else if(err==='relay-busy' || err==='ntfy-429') why = '지금은 너무 많이 보내서 잠깐 막혔어요. 1분 뒤 다시 눌러 주세요.';
+  else if(err==='relay-busy' || err==='ntfy-429') why = 'ntfy가 계속 붐벼서 2분쯤 다시 보내 봤지만 받지 않았어요. 몇 분 뒤 다시 눌러 주세요.';
   else if(String(err).indexOf('ntfy-')===0) why = 'ntfy가 명령을 받지 않았어요 ('+err+'). 잠시 뒤 다시 눌러 주세요.';
   else why = '보내는 중에 오류가 났어요 ('+err+').';
   e.state = 'bad'; e.nosend = 1;
   saveLog(); renderLog();
-  setStatus('명령을 보내지 못했어요. PC에는 가지 않았어요.\n'+why);
+  setStatus(head+'\n'+why);
 }
 
 // ===== 보낸 명령과 그 결과 =====
 // PC가 돌려주는 예약 목록(SCHED)에 실제로 반영됐는지 보고 '완료'를 정해요. 그래서 PC 프로그램은 고치지 않아도 돼요.
 let log = [];   // [{kind,label,d,t,hm, at(보낸 때 ms), after(그때까지 본 마지막 답의 시각, 초), state:'wait'|'ok'|'bad', got, doneAt, pc}]
 function saveLog(){ try{ localStorage.setItem('aa_log', JSON.stringify(log.slice(-6))); }catch(e){} }
-function loadLog(){ try{ const r = localStorage.getItem('aa_log'); log = r ? (JSON.parse(r)||[]) : []; }catch(e){ log = []; } }
+function loadLog(){
+  try{ const r = localStorage.getItem('aa_log'); log = r ? (JSON.parse(r)||[]) : []; }catch(e){ log = []; }
+  // 보내는 도중에 화면이 닫혔던 명령: 갔는지 알 수 없어요
+  log.forEach(function(e){ if(e.sending){ e.sending = 0; e.tries = 0; if(e.state==='wait'){ e.state = 'bad'; e.nosend = 1; e.unsure = 1; } } });
+}
 function md(d){ const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d||''); return m ? (+m[2])+'/'+(+m[3]) : (d||''); }
 function hm4(v){ const m = /^(\d{1,2}):(\d{2})/.exec(String(v||'')); return m ? ('0'+m[1]).slice(-2)+':'+m[2] : String(v||''); }
 function hms(ms){ const d = new Date(ms); return [d.getHours(),d.getMinutes(),d.getSeconds()].map(function(n){ return ('0'+n).slice(-2); }).join(':'); }
@@ -190,7 +231,7 @@ function parseCmd(cmd){
 }
 function addLog(cmd){
   const e = parseCmd(cmd);
-  e.at = Date.now(); e.after = since; e.state = 'wait';
+  e.at = Date.now(); e.after = since; e.state = 'wait'; e.sending = 1;
   if(e.kind==='list') log = log.filter(function(x){ return x.kind!=='list'; });   // 상태 확인은 한 줄만 남겨요
   log.push(e); log = log.slice(-6);
   saveLog(); renderLog();
@@ -212,7 +253,7 @@ function onPcMessage(o, m){
   const text = m.indexOf('MSG ')===0 ? m.slice(4) : '';
   let changed = false;
   log.forEach(function(e){
-    if(!(o.time > e.after)) return;
+    if(e.sending || !(o.time > e.after)) return;
     if(e.state==='wait'){
       e.got = 1; changed = true;
       if(text && !e.pc) e.pc = text;
@@ -224,7 +265,7 @@ function onPcMessage(o, m){
 function checkTimeouts(){
   const now = Date.now(); let changed = false, silent = false;
   log.forEach(function(e){
-    if(e.state==='wait' && now-e.at > WAIT_WARN_MS){ e.state = 'bad'; changed = true; if(!e.got) silent = true; }
+    if(e.state==='wait' && !e.sending && now-e.at > WAIT_WARN_MS){ e.state = 'bad'; changed = true; if(!e.got) silent = true; }
   });
   if(changed){ saveLog(); renderLog(); }
   if(silent) setStatus('명령을 보냈지만 PC가 3분 넘게 답이 없어요.\nPC가 켜져 있는지(절전이면 안 돼요), PC 설정 창의 [원격 사용]이 켜져 있는지 확인하세요.');
@@ -236,7 +277,8 @@ function renderLog(){
   rows.forEach(function(e){
     let tail;
     if(e.state==='ok') tail = (e.kind==='now' ? 'PC가 받았어요 · 결과는 ntfy 알림으로 와요' : e.kind==='list' ? 'PC가 답했어요' : '완료') + ' (' + hms(e.doneAt*1000) + ')';
-    else if(e.state==='bad') tail = e.nosend ? '보내지 못했어요' : e.got ? 'PC의 예약 목록에 반영되지 않았어요' : 'PC가 답이 없어요';
+    else if(e.state==='bad') tail = e.unsure ? 'PC에 갔는지 확실하지 않아요' : e.nosend ? '보내지 못했어요' : e.got ? 'PC의 예약 목록에 반영되지 않았어요' : 'PC가 답이 없어요';
+    else if(e.sending) tail = e.tries>1 ? 'ntfy가 붐벼서 다시 보내는 중 (' + e.tries + '번째)…' : '보내는 중…';
     else tail = '보냄 ' + hms(e.at) + ' · PC 확인 중…';
     const div = document.createElement('div');
     div.className = 'lg ' + e.state;
